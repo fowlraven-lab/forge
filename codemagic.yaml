@@ -1,0 +1,61 @@
+workflows:
+  forge-ios-ipa:
+    name: Build Forge iOS IPA (unsigned)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      java: 17
+      xcode: latest
+      vars:
+        APP_ID: forge.cardforge.ios
+        SKIP_CACHE_CLEAR: "1"
+    cache:
+      cache_paths:
+        - $HOME/.m2/repository
+        - $HOME/.robovm
+        - tmp/jvmdg/tools
+    scripts:
+      - name: Verify toolchain (Java 17, Maven, Xcode)
+        script: |
+          set -e
+          java -version
+          file "$(which java)" || true
+          command -v mvn >/dev/null 2>&1 || brew install maven
+          mvn -version
+          xcodebuild -version
+      - name: Build unsigned Forge iOS IPA
+        script: |
+          set -e
+          bash forge-gui-ios/pipeline/ios-pipeline.sh ipa
+      - name: Stamp SDK 26.0 if linked against iOS 27+ (UIScene workaround)
+        script: |
+          set -euo pipefail
+          IPA=$(ls forge-gui-ios/target/robovm/*.ipa | head -1)
+          echo "Inspecting IPA: $IPA"
+          WORKDIR=$(mktemp -d)
+          unzip -q "$IPA" -d "$WORKDIR"
+          APP=$(ls -d "$WORKDIR"/Payload/*.app | head -1)
+          EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          BIN="$APP/$EXEC"
+          SDK=$(vtool -show-build "$BIN" | awk '/sdk /{print $2; exit}')
+          echo "Detected binary SDK: $SDK"
+          case "$SDK" in
+            27.*|28.*|29.*)
+              echo "Stamping iOS SDK 26.0 for iPadOS 27 UIScene compatibility..."
+              vtool -set-build-version 2 14.0 26.0 -replace -output "$BIN.tmp" "$BIN"
+              mv -f "$BIN.tmp" "$BIN"
+              vtool -show-build "$BIN"
+              rm -f "$IPA"
+              (cd "$WORKDIR" && zip -qr "$CM_BUILD_DIR/$IPA" Payload)
+              ;;
+            *)
+              echo "SDK $SDK does not require UIScene stamping."
+              ;;
+          esac
+          rm -rf "$WORKDIR"
+          ls -lh "$IPA"
+    artifacts:
+      - forge-gui-ios/target/robovm/*.ipa
+      - tmp/jvmdg/work/bridge-report.txt
+      - tmp/jvmdg/work/gui-ios-bridge-report.txt
+      - tmp/jvmdg/work/audit-report.txt
